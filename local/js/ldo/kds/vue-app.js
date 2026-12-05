@@ -45,6 +45,7 @@
             const state = reactive({
                 restaurants: initial.RESTAURANTS || {},
                 stages: toArray(initial.STAGES),
+                statuses: toArray(initial.STATUSES),
                 orders: toArray(initial.ORDERS),
                 restaurant: initial.RESTAURANT || "",
                 restaurantName: initial.RESTAURANT_NAME || "",
@@ -53,6 +54,8 @@
                 loading: false,
                 error: "",
                 autoRefresh: true,
+                sound: true,
+                deliverySettings: initial.DELIVERY_SETTINGS || {},
             });
 
             // Состояние перетаскивания карточки
@@ -62,7 +65,69 @@
                 over: "",
             });
 
+            // Текущее время для расчёта времени до доставки
+            const clock = reactive({ ts: Date.now() });
+
             let timer = null;
+            let clockTimer = null;
+
+            // ID заказов, уже показанных на доске (для сигнала о новых заказах)
+            let knownIds = state.orders.length
+                ? new Set(state.orders.map((order) => Number(order.ID)))
+                : null;
+
+            // ============================================================
+            // Звуковое оповещение о новом заказе
+            // ============================================================
+
+            let audioCtx = null;
+
+            const unlockAudio = () => {
+                if (audioCtx !== null) {
+                    if (audioCtx.state === "suspended") {
+                        audioCtx.resume().catch(() => {});
+                    }
+                    return;
+                }
+                try {
+                    const Ctx = window.AudioContext || window.webkitAudioContext;
+                    if (!Ctx) {
+                        return;
+                    }
+                    audioCtx = new Ctx();
+                } catch (e) {
+                    audioCtx = null;
+                }
+            };
+
+            const playBeep = () => {
+                if (!state.sound) {
+                    return;
+                }
+                unlockAudio();
+                if (audioCtx === null) {
+                    return;
+                }
+                try {
+                    const now = audioCtx.currentTime;
+                    const gain = audioCtx.createGain();
+                    gain.gain.setValueAtTime(0.0001, now);
+                    gain.gain.exponentialRampToValueAtTime(0.35, now + 0.02);
+                    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.9);
+                    gain.connect(audioCtx.destination);
+
+                    [0, 0.28].forEach((offset) => {
+                        const osc = audioCtx.createOscillator();
+                        osc.type = "sine";
+                        osc.frequency.setValueAtTime(880, now + offset);
+                        osc.connect(gain);
+                        osc.start(now + offset);
+                        osc.stop(now + offset + 0.22);
+                    });
+                } catch (e) {
+                    /* ignore */
+                }
+            };
 
             // Экран: 'select' — выбор ресторана, 'board' — доска
             const screen = computed(() => (state.restaurant !== "" ? "board" : "select"));
@@ -73,13 +138,33 @@
 
             const applyData = (data) => {
                 if (!data) return;
+
+                const orders = toArray(data.ORDERS);
+                const nextIds = new Set(orders.map((order) => Number(order.ID)));
+
+                // Новый заказ на доске — сигнал (первая загрузка не считается)
+                if (knownIds !== null) {
+                    let hasNew = false;
+                    nextIds.forEach((id) => {
+                        if (!knownIds.has(id)) {
+                            hasNew = true;
+                        }
+                    });
+                    if (hasNew) {
+                        playBeep();
+                    }
+                }
+                knownIds = nextIds;
+
                 state.restaurants = data.RESTAURANTS || state.restaurants;
                 state.stages = toArray(data.STAGES);
-                state.orders = toArray(data.ORDERS);
+                state.statuses = toArray(data.STATUSES);
+                state.orders = orders;
                 state.restaurant = data.RESTAURANT || "";
                 state.restaurantName = data.RESTAURANT_NAME || "";
                 state.daysBack = data.DAYS_BACK || state.daysBack;
                 state.serverTime = data.SERVER_TIME || "";
+                state.deliverySettings = data.DELIVERY_SETTINGS || state.deliverySettings;
             };
 
             const load = () => {
@@ -87,6 +172,7 @@
                     return;
                 }
 
+                unlockAudio();
                 state.loading = true;
                 state.error = "";
 
@@ -111,6 +197,8 @@
             };
 
             const selectRestaurant = (xmlId, name) => {
+                unlockAudio();
+                knownIds = null;
                 state.restaurant = xmlId;
                 state.restaurantName = name || state.restaurants[xmlId] || "";
                 try {
@@ -133,6 +221,104 @@
             };
 
             // ============================================================
+            // Настройка стадий доски (состав, порядок, привязка к статусам)
+            // ============================================================
+
+            const settings = reactive({
+                open: false,
+                saving: false,
+                error: "",
+                draft: [],
+                warningMinutes: 0,
+                warningColor: "#f1c40f",
+                dangerMinutes: 0,
+                dangerColor: "#e74c3c",
+            });
+
+            const openSettings = () => {
+                unlockAudio();
+                settings.draft = state.stages.map((stage) => ({
+                    ID: stage.ID,
+                    NAME: stage.NAME,
+                    STATUS_ID: stage.STATUS_ID || "",
+                }));
+                const delivery = state.deliverySettings || {};
+                settings.warningMinutes = parseInt(delivery.WARNING_MINUTES, 10) || 0;
+                settings.warningColor = delivery.WARNING_COLOR || "#f1c40f";
+                settings.dangerMinutes = parseInt(delivery.DANGER_MINUTES, 10) || 0;
+                settings.dangerColor = delivery.DANGER_COLOR || "#e74c3c";
+                settings.error = "";
+                settings.open = true;
+            };
+
+            const closeSettings = () => {
+                settings.open = false;
+                settings.error = "";
+            };
+
+            const addStage = () => {
+                settings.draft.push({
+                    ID: "",
+                    NAME: "",
+                    STATUS_ID: "",
+                });
+            };
+
+            const removeStage = (index) => {
+                settings.draft.splice(index, 1);
+            };
+
+            const moveStage = (index, delta) => {
+                const target = index + delta;
+                if (target < 0 || target >= settings.draft.length) {
+                    return;
+                }
+                const item = settings.draft.splice(index, 1)[0];
+                settings.draft.splice(target, 0, item);
+            };
+
+            const saveStages = () => {
+                const payload = settings.draft
+                    .filter((item) => String(item.NAME || "").trim() !== "")
+                    .map((item) => ({
+                        ID: item.ID || "",
+                        NAME: String(item.NAME).trim(),
+                        STATUS_ID: item.STATUS_ID || "",
+                    }));
+
+                if (!payload.length) {
+                    settings.error = "Не задано ни одной стадии";
+                    return;
+                }
+
+                settings.saving = true;
+                settings.error = "";
+
+                BX.ajax.runComponentAction("ldo:kds.board", "saveStages", {
+                    mode: "class",
+                    data: {
+                        STAGES: payload,
+                        DELIVERY_WARNING_MINUTES: settings.warningMinutes,
+                        DELIVERY_WARNING_COLOR: settings.warningColor,
+                        DELIVERY_DANGER_MINUTES: settings.dangerMinutes,
+                        DELIVERY_DANGER_COLOR: settings.dangerColor,
+                    },
+                }).then((response) => {
+                    settings.saving = false;
+                    const result = response && response.data;
+                    if (result && result.success) {
+                        settings.open = false;
+                        load();
+                    } else {
+                        settings.error = (result && result.error) || "Не удалось сохранить стадии";
+                    }
+                }).catch(() => {
+                    settings.saving = false;
+                    settings.error = "Ошибка сети при сохранении стадий";
+                });
+            };
+
+            // ============================================================
             // Колонки-этапы и карточки
             // ============================================================
 
@@ -143,6 +329,76 @@
             const stageName = (stageId) => {
                 const column = state.stages.find((item) => item.ID === stageId);
                 return column ? column.NAME : stageId;
+            };
+
+            // Секунды до желаемого времени доставки (null — время не задано)
+            const deliverySeconds = (order) => {
+                if (!order || !order.DELIVERY_AT) {
+                    return null;
+                }
+                const target = new Date(order.DELIVERY_AT).getTime();
+                if (isNaN(target)) {
+                    return null;
+                }
+                return Math.ceil((target - clock.ts) / 1000);
+            };
+
+            // Печать заказа (единый шаблон /local/ajax/order_print.php)
+            const printOrder = (order) => {
+                if (!order || !order.ID) {
+                    return;
+                }
+                window.open(
+                    "/local/ajax/order_print.php?ID=" + encodeURIComponent(order.ID),
+                    "_blank",
+                    "width=380,height=640"
+                );
+            };
+
+            // Таймер до доставки в формате ЧЧ:ММ:СС
+            const deliveryText = (order) => {
+                const seconds = deliverySeconds(order);
+                if (seconds === null) {
+                    return "";
+                }
+                const total = Math.max(0, seconds);
+                const hours = Math.floor(total / 3600);
+                const minutes = Math.floor((total % 3600) / 60);
+                const secs = total % 60;
+                const pad = (value) => (value < 10 ? "0" + value : String(value));
+                return pad(hours) + ":" + pad(minutes) + ":" + pad(secs);
+            };
+
+            // Цвет по настроенным порогам (сначала критический, затем предупреждение)
+            const deliveryColor = (order) => {
+                const seconds = deliverySeconds(order);
+                if (seconds === null) {
+                    return "";
+                }
+                const minutes = Math.ceil(seconds / 60);
+                const settings = state.deliverySettings || {};
+                const dangerMinutes = parseInt(settings.DANGER_MINUTES, 10) || 0;
+                const warningMinutes = parseInt(settings.WARNING_MINUTES, 10) || 0;
+
+                if (dangerMinutes > 0 && minutes <= dangerMinutes) {
+                    return settings.DANGER_COLOR || "";
+                }
+                if (warningMinutes > 0 && minutes <= warningMinutes) {
+                    return settings.WARNING_COLOR || "";
+                }
+                return "";
+            };
+
+            // Подсветка карточки цветом из настроек
+            const deliveryCardStyle = (order) => {
+                const color = deliveryColor(order);
+                return color ? { boxShadow: "inset 0 0 0 2px " + color } : {};
+            };
+
+            // Цвет крупного времени
+            const deliveryTextStyle = (order) => {
+                const color = deliveryColor(order);
+                return color ? { color: color } : {};
             };
 
             // Следующий этап по порядку колонок
@@ -262,12 +518,20 @@
                         load();
                     }
                 }, REFRESH_MS);
+                // Тикающий таймер до доставки — раз в секунду
+                clockTimer = window.setInterval(() => {
+                    clock.ts = Date.now();
+                }, 1000);
             };
 
             const stopTimer = () => {
                 if (timer !== null) {
                     window.clearInterval(timer);
                     timer = null;
+                }
+                if (clockTimer !== null) {
+                    window.clearInterval(clockTimer);
+                    clockTimer = null;
                 }
             };
 
@@ -296,13 +560,24 @@
             return {
                 state,
                 drag,
+                settings,
                 screen,
                 load,
                 selectRestaurant,
                 changeRestaurant,
+                openSettings,
+                closeSettings,
+                addStage,
+                removeStage,
+                moveStage,
+                saveStages,
                 ordersByStage,
                 countIn,
                 stageName,
+                printOrder,
+                deliveryText,
+                deliveryCardStyle,
+                deliveryTextStyle,
                 nextStage,
                 moveOrder,
                 onDragStart,
@@ -324,12 +599,22 @@
                             <input type="checkbox" v-model="state.autoRefresh">
                             Автообновление
                         </label>
+                        <label class="kds-auto">
+                            <input type="checkbox" v-model="state.sound">
+                            Звук
+                        </label>
                         <button type="button" class="kds-btn kds-btn--ghost" :disabled="state.loading" @click="load">
                             {{ state.loading ? 'Обновляю…' : 'Обновить' }}
                         </button>
                         <button type="button" class="kds-btn kds-btn--ghost" @click="changeRestaurant">
                             Сменить ресторан
                         </button>
+                        <button
+                            type="button"
+                            class="kds-btn kds-btn--ghost"
+                            title="Настройка стадий"
+                            @click="openSettings"
+                        >⚙</button>
                     </div>
                 </header>
 
@@ -381,6 +666,7 @@
                                     :key="order.ID"
                                     class="kds-card"
                                     :class="{ 'kds-card--dragging': drag.orderId === order.ID }"
+                                    :style="deliveryCardStyle(order)"
                                     draggable="true"
                                     @dragstart="onDragStart(order, $event)"
                                     @dragend="onDragEnd"
@@ -402,7 +688,10 @@
 
                                     <div v-if="order.IS_DELIVERY && order.ADDRESS" class="kds-card__addr">{{ order.ADDRESS }}</div>
                                     <div v-else-if="order.PICKUP_POINT" class="kds-card__addr">Точка: {{ order.PICKUP_POINT }}</div>
-                                    <div v-if="order.DELIVERY_TIME" class="kds-card__wish">Желаемое время: {{ order.DELIVERY_TIME }}</div>
+                                    <div v-if="deliveryText(order)" class="kds-card__countdown">
+                                        <span class="kds-card__countdown-label">До доставки</span>
+                                        <span class="kds-card__countdown-value" :style="deliveryTextStyle(order)">{{ deliveryText(order) }}</span>
+                                    </div>
 
                                     <ul v-if="order.ITEMS.length" class="kds-card__items">
                                         <li v-for="(item, index) in order.ITEMS" :key="index">
@@ -415,18 +704,96 @@
 
                                     <div class="kds-card__footer">
                                         <span class="kds-card__sum">{{ order.PRICE }} ₽</span>
-                                        <button
-                                            v-if="nextStage(column.ID)"
-                                            type="button"
-                                            class="kds-btn kds-btn--primary kds-card__next"
-                                            :disabled="state.loading"
-                                            @click="moveOrder(order, column.ID)"
-                                        >
-                                            {{ stageName(nextStage(column.ID)) }}
-                                        </button>
+                                        <span class="kds-card__actions">
+                                            <button
+                                                v-if="nextStage(column.ID)"
+                                                type="button"
+                                                class="kds-btn kds-btn--primary kds-card__next"
+                                                :disabled="state.loading"
+                                                @click="moveOrder(order, column.ID)"
+                                            >
+                                                {{ stageName(nextStage(column.ID)) }}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="kds-btn kds-btn--ghost kds-card__print"
+                                                @click="printOrder(order)"
+                                            >
+                                                Печать
+                                            </button>
+                                        </span>
                                     </div>
                                 </div>
                             </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Настройка стадий доски: состав, порядок, привязка к статусам -->
+                <div v-if="settings.open" class="kds-modal">
+                    <div class="kds-modal__box">
+                        <div class="kds-modal__head">
+                            <span class="kds-modal__title">Стадии доски</span>
+                            <button type="button" class="kds-modal__close" @click="closeSettings">×</button>
+                        </div>
+                        <div class="kds-modal__body">
+                            <div v-for="(stage, index) in settings.draft" :key="index" class="kds-modal__row">
+                                <input
+                                    type="text"
+                                    class="kds-modal__name"
+                                    v-model="stage.NAME"
+                                    placeholder="Название стадии"
+                                >
+                                <select class="kds-modal__status" v-model="stage.STATUS_ID">
+                                    <option value="">Не менять статус заказа</option>
+                                    <option v-for="status in state.statuses" :key="status.ID" :value="status.ID">
+                                        {{ status.NAME }}
+                                    </option>
+                                </select>
+                                <span class="kds-modal__move">
+                                    <button
+                                        type="button"
+                                        class="kds-modal__icon"
+                                        :disabled="index === 0"
+                                        @click="moveStage(index, -1)"
+                                    >↑</button>
+                                    <button
+                                        type="button"
+                                        class="kds-modal__icon"
+                                        :disabled="index === settings.draft.length - 1"
+                                        @click="moveStage(index, 1)"
+                                    >↓</button>
+                                    <button type="button" class="kds-modal__icon" @click="removeStage(index)">×</button>
+                                </span>
+                            </div>
+                            <div v-if="!settings.draft.length" class="kds-empty">Нет стадий</div>
+
+                            <div class="kds-modal__delivery">
+                                <div class="kds-modal__delivery-title">Цвета времени до доставки</div>
+                                <div class="kds-modal__delivery-row">
+                                    <label>Предупреждение (мин)</label>
+                                    <input type="number" min="0" class="kds-modal__minutes" v-model.number="settings.warningMinutes">
+                                    <input type="color" class="kds-modal__color" v-model="settings.warningColor">
+                                </div>
+                                <div class="kds-modal__delivery-row">
+                                    <label>Критично (мин)</label>
+                                    <input type="number" min="0" class="kds-modal__minutes" v-model.number="settings.dangerMinutes">
+                                    <input type="color" class="kds-modal__color" v-model="settings.dangerColor">
+                                </div>
+                            </div>
+
+                            <div v-if="settings.error" class="kds-error">{{ settings.error }}</div>
+                        </div>
+                        <div class="kds-modal__foot">
+                            <button type="button" class="kds-btn kds-btn--ghost" @click="addStage">Добавить стадию</button>
+                            <span class="kds-modal__spacer"></span>
+                            <button type="button" class="kds-btn kds-btn--ghost" @click="closeSettings">Отмена</button>
+                            <button
+                                type="button"
+                                class="kds-btn kds-btn--primary"
+                                :disabled="settings.saving"
+                                @click="saveStages"
+                            >{{ settings.saving ? 'Сохраняю…' : 'Сохранить' }}</button>
                         </div>
                     </div>
                 </div>

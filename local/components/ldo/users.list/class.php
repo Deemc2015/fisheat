@@ -55,7 +55,7 @@ class UsersList extends \CBitrixComponent implements Controllerable
      */
     private function buildResult(): array
     {
-        global $USER;
+        global $USER, $DB;
 
         $request = Context::getCurrent()->getRequest();
 
@@ -70,7 +70,7 @@ class UsersList extends \CBitrixComponent implements Controllerable
         $search     = trim((string)$request->getQuery('SEARCH'));
         $userId     = (int)$request->getQuery('ID');
         $userStatus = trim((string)$request->getQuery('USER_STATUS'));
-        if (!in_array($userStatus, ['active', 'inactive', 'blocked'], true)) {
+        if (!in_array($userStatus, ['active', 'inactive', 'blocked', 'employee'], true)) {
             $userStatus = '';
         }
 
@@ -81,6 +81,14 @@ class UsersList extends \CBitrixComponent implements Controllerable
         // Переход к конкретному пользователю (ссылка из заказов: ?ID=<USER_ID>)
         if ($userId > 0) {
             $filter['=ID'] = $userId;
+        }
+        if ($userStatus === 'employee' && $userId <= 0) {
+            $employeeIds = [];
+            $rsEmployees = $DB->Query("SELECT VALUE_ID FROM b_uts_user WHERE UF_PEOPLE_UPR = 1");
+            while ($employee = $rsEmployees->Fetch()) {
+                $employeeIds[] = (int)$employee['VALUE_ID'];
+            }
+            $filter['@ID'] = !empty($employeeIds) ? $employeeIds : [-1];
         }
         if ($userStatus === 'active') {
             $filter['=ACTIVE']  = 'Y';
@@ -120,9 +128,25 @@ class UsersList extends \CBitrixComponent implements Controllerable
 
         $nav->setRecordCount($rsUsers->getCount());
 
+        $rows = [];
+        while ($u = $rsUsers->fetch()) {
+            $rows[] = $u;
+        }
+
+        $employeeFlags = [];
+        if (!empty($rows)) {
+            $rowIds = array_map(static function ($row) {
+                return (int)$row['ID'];
+            }, $rows);
+            $rsUf = $DB->Query("SELECT VALUE_ID, UF_PEOPLE_UPR FROM b_uts_user WHERE VALUE_ID IN (" . implode(',', $rowIds) . ")");
+            while ($uf = $rsUf->Fetch()) {
+                $employeeFlags[(int)$uf['VALUE_ID']] = (int)$uf['UF_PEOPLE_UPR'] === 1;
+            }
+        }
+
         $selfId = (int)$USER->GetID();
         $users  = [];
-        while ($u = $rsUsers->fetch()) {
+        foreach ($rows as $u) {
             $uId = (int)$u['ID'];
             $users[] = [
                 'ID'            => $uId,
@@ -136,6 +160,7 @@ class UsersList extends \CBitrixComponent implements Controllerable
                 'LAST_LOGIN'    => $this->formatDate($u['LAST_LOGIN']),
                 'ACTIVE'        => $u['ACTIVE'] === 'Y',
                 'BLOCKED'       => $u['BLOCKED'] === 'Y',
+                'EMPLOYEE'      => !empty($employeeFlags[$uId]),
                 'IS_SELF'       => $uId === $selfId,
             ];
         }
@@ -235,7 +260,65 @@ class UsersList extends \CBitrixComponent implements Controllerable
             'deleteUser' => [
                 'prefilters' => [],
             ],
+            'createEmployee' => [
+                'prefilters' => [],
+            ],
         ];
+    }
+
+    /**
+     * AJAX-контроллер: создание нового сотрудника (пользователь сайта s1
+     * с установленным свойством UF_PEOPLE_UPR).
+     *
+     * @return array{success: bool, id?: int, error?: string}
+     */
+    public function createEmployeeAction(): array
+    {
+        global $USER;
+
+        if (!check_bitrix_sessid()) {
+            return ['success' => false, 'error' => 'Сессия истекла. Обновите страницу.'];
+        }
+        if (!$USER->IsAuthorized()) {
+            return ['success' => false, 'error' => 'Требуется авторизация.'];
+        }
+
+        $request    = Context::getCurrent()->getRequest();
+        $lastName   = trim((string)$request->getPost('LAST_NAME'));
+        $name       = trim((string)$request->getPost('NAME'));
+        $secondName = trim((string)$request->getPost('SECOND_NAME'));
+        $email      = trim((string)$request->getPost('EMAIL'));
+        $phone      = trim((string)$request->getPost('PERSONAL_PHONE'));
+        $password   = (string)$request->getPost('PASSWORD');
+
+        if ($lastName === '' || $name === '' || $email === '' || $password === '') {
+            return ['success' => false, 'error' => 'Заполните обязательные поля.'];
+        }
+        if (!check_email($email)) {
+            return ['success' => false, 'error' => 'Некорректный email.'];
+        }
+
+        $obUser = new \CUser();
+        $userId = $obUser->Add([
+            'LOGIN'            => $email,
+            'EMAIL'            => $email,
+            'NAME'             => $name,
+            'LAST_NAME'        => $lastName,
+            'SECOND_NAME'      => $secondName,
+            'PERSONAL_PHONE'   => $phone,
+            'PASSWORD'         => $password,
+            'CONFIRM_PASSWORD' => $password,
+            'ACTIVE'           => 'Y',
+            'LID'              => 's1',
+            'UF_PEOPLE_UPR'    => 1,
+        ]);
+
+        if (!$userId) {
+            $err = trim(strip_tags((string)$obUser->LAST_ERROR));
+            return ['success' => false, 'error' => $err !== '' ? $err : 'Не удалось добавить сотрудника.'];
+        }
+
+        return ['success' => true, 'id' => (int)$userId];
     }
 
     /**
@@ -245,7 +328,7 @@ class UsersList extends \CBitrixComponent implements Controllerable
      */
     public function toggleFlagAction(): array
     {
-        global $USER, $DB;
+        global $USER, $DB, $USER_FIELD_MANAGER;
 
         if (!check_bitrix_sessid()) {
             return ['success' => false, 'error' => 'Сессия истекла. Обновите страницу.'];
@@ -262,10 +345,10 @@ class UsersList extends \CBitrixComponent implements Controllerable
         if ($userId <= 0) {
             return ['success' => false, 'error' => 'Неверный идентификатор пользователя.'];
         }
-        if ($userId === (int)$USER->GetID()) {
+        if ($userId === (int)$USER->GetID() && $field !== 'UF_PEOPLE_UPR') {
             return ['success' => false, 'error' => 'Нельзя изменять собственную учётную запись.'];
         }
-        if (!in_array($field, ['ACTIVE', 'BLOCKED'], true)) {
+        if (!in_array($field, ['ACTIVE', 'BLOCKED', 'UF_PEOPLE_UPR'], true)) {
             return ['success' => false, 'error' => 'Неизвестное поле.'];
         }
 
@@ -275,9 +358,15 @@ class UsersList extends \CBitrixComponent implements Controllerable
             return ['success' => false, 'error' => 'Пользователь не найден.'];
         }
 
-        // Прямое обновление штатных полей b_user (ACTIVE / BLOCKED)
-        $valueSql = $DB->ForSql($value);
-        $DB->Query("UPDATE b_user SET `{$field}` = '{$valueSql}' WHERE ID = " . $userId);
+        if ($field === 'UF_PEOPLE_UPR') {
+            $USER_FIELD_MANAGER->Update('USER', $userId, [
+                'UF_PEOPLE_UPR' => $value === 'Y' ? 1 : 0,
+            ]);
+        } else {
+            // Прямое обновление штатных полей b_user (ACTIVE / BLOCKED)
+            $valueSql = $DB->ForSql($value);
+            $DB->Query("UPDATE b_user SET `{$field}` = '{$valueSql}' WHERE ID = " . $userId);
+        }
 
         return ['success' => true, 'value' => $value];
     }

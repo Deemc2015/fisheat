@@ -1,0 +1,6 @@
+<?
+$sSectionName = "Тестовая";
+$arDirProperties = Array(
+
+);
+?>

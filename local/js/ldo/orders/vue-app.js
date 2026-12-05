@@ -213,108 +213,16 @@
             };
 
             // Печать заказа (чек)
-            const printOrder = (order) => {
-                const row = (label, value) => {
-                    const v = (value === null || value === undefined) ? "" : String(value).trim();
-                    if (v === "" || v === "—") {
-                        return "";
-                    }
-                    return '<div class="r"><span>' + esc(label) + "</span><b>" + esc(v) + "</b></div>";
-                };
-
-                const items = order.items || [];
-                const itemsTotal = items.reduce((sum, it) => sum + (parseFloat(it.SUMMARY_PRICE) || 0), 0);
-
-                let itemsHtml = "";
-                if (items.length) {
-                    itemsHtml = items.map((it) => {
-                        const qty = parseFloat(it.QUANTITY) || 0;
-                        return '<div class="it"><div class="itn">' + esc(it.NAME) + "</div>"
-                            + '<div class="itr"><span>' + qty + " × " + fmtMoney(it.PRICE) + " ₽</span><b>" + fmtMoney(it.SUMMARY_PRICE) + " ₽</b></div></div>";
-                    }).join("");
-                } else {
-                    itemsHtml = '<div class="mut">Нет данных о составе заказа</div>';
-                }
-
-                const promos = [];
-                items.forEach((it) => {
-                    if (it.DISCOUNT_COUPON) {
-                        promos.push("Промокод: " + it.DISCOUNT_COUPON);
-                    } else if (it.DISCOUNT_NAME) {
-                        promos.push("Акция: " + it.DISCOUNT_NAME);
-                    }
-                });
-                const promoText = Array.from(new Set(promos)).join(", ");
-
-                let specifics = "";
-                if (order.isPickup) {
-                    specifics = row("Точка самовывоза", order.pickupPoint)
-                        + row("Количество персон", order.persons);
-                }
-                if (order.isDelivery) {
-                    specifics = '<div class="sec">Адрес доставки:</div>'
-                        + row("Улица", order.street)
-                        + row("Дом", order.house)
-                        + row("Квартира", order.apartment)
-                        + row("Подъезд", order.entrance)
-                        + row("Этаж", order.floor)
-                        + row("Количество персон", order.persons)
-                        + row("Зона доставки", order.zoneName);
-                }
-
-                const css = "*{box-sizing:border-box;}"
-                    + "body{font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#000;margin:0;padding:12px;width:320px;}"
-                    + "h1{font-size:15px;text-align:center;margin:0 0 10px;}"
-                    + ".r{display:flex;justify-content:space-between;gap:10px;padding:2px 0;}"
-                    + ".r span{color:#444;}.r b{text-align:right;}"
-                    + ".sec{margin:8px 0 2px;font-weight:bold;border-top:1px dashed #999;padding-top:6px;}"
-                    + ".it{margin:4px 0;}.itn{font-weight:bold;}"
-                    + ".itr{display:flex;justify-content:space-between;gap:10px;}"
-                    + ".tot{margin-top:8px;border-top:1px dashed #999;padding-top:6px;}"
-                    + ".mut{color:#777;}.promo{margin-top:6px;font-style:italic;}";
-
-                const html = '<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8">'
-                    + "<title>Заказ №" + esc(order.number) + "</title>"
-                    + "<style>" + css + "</style></head><body>"
-                    + "<h1>Заказ №" + esc(order.number) + "</h1>"
-                    + row("Номер заказа", order.number)
-                    + row("Заказ создан", order.DATE_INSERT)
-                    + row("Имя", order.fio)
-                    + row("Контактный номер", order.phone)
-                    + row("Тип доставки", order.deliveryName)
-                    + row("Способ оплаты", order.paySystemName)
-                    + row("Комментарий к заказу", order.userDescription)
-                    + row("Покупатель - ID пользователя", order.USER_ID)
-                    + row("Кол-во заказов", order.ordersCount)
-                    + specifics
-                    + '<div class="sec">Состав заказа</div>' + itemsHtml
-                    + '<div class="tot">'
-                    + row("Сумма товаров", fmtMoney(itemsTotal) + " ₽")
-                    + row("Скидка", fmtMoney(order.DISCOUNT_ALL) + " ₽")
-                    + row("Сумма заказа", fmtMoney(order.PRICE) + " ₽")
-                    + "</div>"
-                    + (promoText !== "" ? '<div class="promo">' + esc(promoText) + "</div>" : "")
-                    + "</body></html>";
-
-                const w = window.open("", "_blank", "width=380,height=640");
-                if (!w) {
-                    alert("Разрешите всплывающие окна, чтобы напечатать заказ.");
-                    return;
-                }
-                w.document.open();
-                w.document.write(html);
-                w.document.close();
-                w.focus();
-                setTimeout(() => {
-                    try {
-                        w.print();
-                    } catch (e) {
-                        /* ignore */
-                    }
-                }, 300);
-            };
-
-
+            const printOrder = (order) => {
+                if (!order || !order.ID) {
+                    return;
+                }
+                window.open(
+                    "/local/ajax/order_print.php?ID=" + encodeURIComponent(order.ID),
+                    "_blank",
+                    "width=380,height=640"
+                );
+            };
             // Подготовка строки заказа для вывода
             const view = computed(() => {
                 return state.orders.map((o) => {

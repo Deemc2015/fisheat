@@ -1,6 +1,7 @@
 <?php
 if (!defined("B_PROLOG_INCLUDED") || B_PROLOG_INCLUDED !== true) die();
 
+use Bitrix\Main\Config\Option;
 use Bitrix\Main\Context;
 use Bitrix\Main\Engine\Contract\Controllerable;
 use Bitrix\Main\Loader;
@@ -11,6 +12,9 @@ use Bitrix\Sale\Internals\OrderPropsTable;
 use Bitrix\Sale\Internals\OrderPropsValueTable;
 use Bitrix\Sale\Internals\OrderTable;
 use Bitrix\Sale\Internals\PersonTypeTable;
+use Bitrix\Sale\Internals\StatusTable;
+use Bitrix\Sale\Registry;
+use Bitrix\Sale\StatusLangTable;
 
 /**
  * Компонент "Доска заказов ресторана" (KDS для кухни).
@@ -34,11 +38,32 @@ class KdsBoard extends \CBitrixComponent implements Controllerable
 	/** @var string Код служебного свойства заказа с этапом готовки */
 	const STAGE_PROP_CODE = 'kds_stage';
 
+	/** @var string Модуль опций с конфигурацией стадий доски */
+	const OPTION_MODULE = 'ldo.kds';
+
+	/** @var string Имя опции с конфигурацией стадий доски */
+	const OPTION_STAGES = 'stages';
+
+	/** @var string Опции порогов и цветов времени до доставки */
+	const OPTION_WARNING_MINUTES = 'delivery_warning_minutes';
+	const OPTION_WARNING_COLOR   = 'delivery_warning_color';
+	const OPTION_DANGER_MINUTES  = 'delivery_danger_minutes';
+	const OPTION_DANGER_COLOR    = 'delivery_danger_color';
+
 	/** @var string XML_ID выбранного ресторана */
 	protected $restaurantXmlId = '';
 
-	/** @var array Этапы-колонки доски: [['ID' => 'accepted', 'NAME' => 'Принят'], ...] */
+	/**
+	 * @var array Стадии-колонки доски:
+	 * [['ID' => 'accepted', 'NAME' => 'Принят', 'STATUS_ID' => ''], ...]
+	 *
+	 * STATUS_ID — статус заказа сайта, который выставляется при переводе
+	 * заказа на эту стадию. Пусто — реальный статус не меняется.
+	 */
 	protected $stages = [];
+
+	/** @var array Статусы заказов сайта: [['ID' => 'N', 'NAME' => 'Новый'], ...] */
+	protected $statuses = [];
 
 	/** @var int За сколько дней показывать заказы */
 	protected $daysBack = 1;
@@ -126,8 +151,9 @@ class KdsBoard extends \CBitrixComponent implements Controllerable
 	public function configureActions()
 	{
 		return [
-			'getList'  => ['prefilters' => []],
-			'setStage' => ['prefilters' => []],
+			'getList'    => ['prefilters' => []],
+			'setStage'   => ['prefilters' => []],
+			'saveStages' => ['prefilters' => []],
 		];
 	}
 
@@ -185,8 +211,24 @@ class KdsBoard extends \CBitrixComponent implements Controllerable
 		}
 
 		$this->initStages();
-		if (!in_array($stageId, array_column($this->stages, 'ID'), true)) {
-			return ['success' => false, 'error' => 'Неизвестный этап: ' . $stageId];
+
+		$stage = null;
+		foreach ($this->stages as $item) {
+			if ($item['ID'] === $stageId) {
+				$stage = $item;
+				break;
+			}
+		}
+		if ($stage === null) {
+			return ['success' => false, 'error' => 'Неизвестная стадия: ' . $stageId];
+		}
+
+		// Стадия привязана к статусу сайта — меняем реальный статус заказа
+		if (($stage['STATUS_ID'] ?? '') !== '') {
+			$error = $this->setOrderStatus($orderId, (string)$stage['STATUS_ID']);
+			if ($error !== '') {
+				return ['success' => false, 'error' => $error];
+			}
 		}
 
 		$error = $this->saveStage($orderId, $stageId);
@@ -202,60 +244,281 @@ class KdsBoard extends \CBitrixComponent implements Controllerable
 	// ============================================================
 
 	/**
-	 * Инициализация списка этапов-колонок (параметры компонента + названия).
+	 * Инициализация стадий-колонок и списка статусов заказа сайта.
 	 */
 	protected function initStages()
 	{
-		$this->stages = $this->normalizeStages($this->arParams['STAGES'], $this->arParams['STAGE_NAMES']);
+		$this->statuses = $this->getOrderStatuses();
+		$this->stages = $this->getStagesConfig();
 		$this->daysBack = (int)$this->arParams['DAYS_BACK'];
 		$this->limit = (int)$this->arParams['LIMIT'];
 	}
 
 	/**
-	 * Приведение списка этапов к [{ID, NAME}].
+	 * Конфигурация стадий доски: сохранённая в опциях, иначе — из параметров
+	 * компонента (STAGES/STAGE_NAMES), иначе — стадии по умолчанию.
+	 *
+	 * @return array [['ID' => ..., 'NAME' => ..., 'STATUS_ID' => ...], ...]
+	 */
+	/**
+	 * Настройки времени до доставки: пороги (минуты) и цвета подсветки.
+	 *
+	 * @return array
+	 */
+	protected function getDeliverySettings(): array
+	{
+		$defaults = [
+			'WARNING_MINUTES' => 0,
+			'WARNING_COLOR'   => '',
+			'DANGER_MINUTES'  => 0,
+			'DANGER_COLOR'    => '',
+		];
+
+		try {
+			return [
+				'WARNING_MINUTES' => max(0, (int)Option::get(self::OPTION_MODULE, self::OPTION_WARNING_MINUTES, '0')),
+				'WARNING_COLOR'   => $this->sanitizeColor((string)Option::get(self::OPTION_MODULE, self::OPTION_WARNING_COLOR, '')),
+				'DANGER_MINUTES'  => max(0, (int)Option::get(self::OPTION_MODULE, self::OPTION_DANGER_MINUTES, '0')),
+				'DANGER_COLOR'    => $this->sanitizeColor((string)Option::get(self::OPTION_MODULE, self::OPTION_DANGER_COLOR, '')),
+			];
+		} catch (\Throwable $e) {
+			return $defaults;
+		}
+	}
+
+	/**
+	 * Допустимый цвет в формате #RRGGBB (иначе пустая строка).
+	 *
+	 * @param string $color
+	 * @return string
+	 */
+	protected function sanitizeColor(string $color): string
+	{
+		$color = trim($color);
+
+		return preg_match('/^#[0-9a-fA-F]{6}$/', $color) ? $color : '';
+	}
+
+	protected function getStagesConfig(): array
+	{
+		$raw = '';
+		try {
+			$raw = (string)Option::get(self::OPTION_MODULE, self::OPTION_STAGES, '');
+		} catch (\Throwable $e) {
+			$raw = '';
+		}
+
+		if ($raw !== '') {
+			$decoded = json_decode($raw, true);
+			if (is_array($decoded)) {
+				$stages = $this->normalizeStageList($decoded);
+				if (!empty($stages)) {
+					return $stages;
+				}
+			}
+		}
+
+		// Обратная совместимость: стадии из параметров компонента
+		$fromParams = $this->normalizeStageList(
+			$this->stagesFromParams((array)$this->arParams['STAGES'], (array)$this->arParams['STAGE_NAMES'])
+		);
+
+		return !empty($fromParams) ? $fromParams : $this->getDefaultStages();
+	}
+
+	/**
+	 * Стадии по умолчанию (без привязки к статусам заказа).
+	 *
+	 * @return array
+	 */
+	protected function getDefaultStages(): array
+	{
+		return [
+			['ID' => 'accepted', 'NAME' => 'Принят',    'STATUS_ID' => ''],
+			['ID' => 'cooking',  'NAME' => 'Готовится', 'STATUS_ID' => ''],
+			['ID' => 'ready',    'NAME' => 'Готов',     'STATUS_ID' => ''],
+			['ID' => 'handed',   'NAME' => 'Передан',   'STATUS_ID' => ''],
+		];
+	}
+
+	/**
+	 * Стадии из параметров компонента (два вида: ['accepted', ...] и ['accepted' => 'Принят', ...]).
 	 *
 	 * @param array $stages
 	 * @param array $names
 	 * @return array
 	 */
-	protected function normalizeStages($stages, array $names = []): array
+	protected function stagesFromParams(array $stages, array $names): array
 	{
-		$defaults = $this->getDefaultStageNames();
-		$result = [];
-
-		foreach ((array)$stages as $key => $value) {
-			// Поддерживаем два вида параметра: ['accepted', ...] и ['accepted' => 'Принят', ...]
-			if (is_string($key) && $value !== '' && !is_numeric($key)) {
-				$code = trim($key);
-				$name = trim((string)$value);
-			} else {
-				$code = trim((string)$value);
-				$name = '';
-			}
-			if ($code === '') {
-				continue;
-			}
-			if ($name === '' && isset($names[$code])) {
-				$name = trim((string)$names[$code]);
-			}
-			if ($name === '' && isset($defaults[$code])) {
-				$name = $defaults[$code];
-			}
-			if ($name === '') {
-				$name = $code;
-			}
-
-			$result[] = ['ID' => $code, 'NAME' => $name];
+		$defaults = [];
+		foreach ($this->getDefaultStages() as $stage) {
+			$defaults[$stage['ID']] = $stage['NAME'];
 		}
 
-		// Ничего не передали — используем этапы по умолчанию
-		if (empty($result)) {
-			foreach ($defaults as $code => $name) {
-				$result[] = ['ID' => $code, 'NAME' => $name];
+		$result = [];
+		foreach ($stages as $key => $value) {
+			// Поддерживаем два вида параметра: ['accepted', ...] и ['accepted' => 'Принят', ...]
+			if (is_string($key) && $value !== '' && !is_numeric($key)) {
+				$id = trim($key);
+				$name = trim((string)$value);
+			} else {
+				$id = trim((string)$value);
+				$name = '';
 			}
+			if ($id === '') {
+				continue;
+			}
+			if ($name === '' && isset($names[$id])) {
+				$name = trim((string)$names[$id]);
+			}
+			if ($name === '' && isset($defaults[$id])) {
+				$name = $defaults[$id];
+			}
+			if ($name === '') {
+				$name = $id;
+			}
+
+			$result[] = ['ID' => $id, 'NAME' => $name, 'STATUS_ID' => ''];
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Приведение произвольного списка стадий к формату [{ID, NAME, STATUS_ID}].
+	 *
+	 * @param array $stages
+	 * @return array
+	 */
+	protected function normalizeStageList(array $stages): array
+	{
+		$result = [];
+		$usedIds = [];
+
+		foreach ($stages as $stage) {
+			if (!is_array($stage)) {
+				continue;
+			}
+			$id = trim((string)($stage['ID'] ?? ''));
+			$name = trim((string)($stage['NAME'] ?? ''));
+			$statusId = trim((string)($stage['STATUS_ID'] ?? ''));
+
+			if ($name === '') {
+				continue;
+			}
+			if ($id === '' || !preg_match('/^[A-Za-z0-9_]{1,32}$/', $id) || isset($usedIds[$id])) {
+				$id = $this->generateStageId();
+			}
+			$usedIds[$id] = true;
+
+			$result[] = [
+				'ID'        => $id,
+				'NAME'      => $name,
+				'STATUS_ID' => $statusId,
+			];
+		}
+
+		return $result;
+	}
+
+	/**
+	 * Новый уникальный идентификатор стадии.
+	 *
+	 * @return string
+	 */
+	protected function generateStageId(): string
+	{
+		return 'stage_' . substr(md5(uniqid('', true)), 0, 8);
+	}
+
+	/**
+	 * Статусы заказов сайта (b_sale_status, TYPE = O) с названиями для текущего языка.
+	 *
+	 * @return array [['ID' => 'N', 'NAME' => 'Новый'], ...]
+	 */
+	protected function getOrderStatuses(): array
+	{
+		$result = [];
+		try {
+			$rows = StatusTable::getList([
+				'select' => ['ID', 'SORT', 'NAME' => 'STATUS_LANG.NAME'],
+				'filter' => ['=TYPE' => StatusTable::TYPE_ORDER, '=STATUS_LANG.LID' => LANGUAGE_ID],
+				'order'  => ['SORT' => 'ASC', 'ID' => 'ASC'],
+			])->fetchAll();
+		} catch (\Throwable $e) {
+			$rows = [];
+		}
+
+		foreach ($rows as $row) {
+			$id = (string)($row['ID'] ?? '');
+			if ($id === '') {
+				continue;
+			}
+			$name = trim((string)($row['NAME'] ?? ''));
+			$result[] = [
+				'ID'   => $id,
+				'NAME' => $name !== '' ? $name : $id,
+			];
+		}
+
+		return $result;
+	}
+
+	/**
+	 * AJAX: сохранение конфигурации стадий доски
+	 * (состав, порядок, привязка к статусам заказа сайта).
+	 *
+	 * @return array
+	 */
+	public function saveStagesAction()
+	{
+		global $USER;
+
+		if (!Loader::includeModule('sale')) {
+			return ['success' => false, 'error' => 'Модуль sale не найден'];
+		}
+		if (!$USER->IsAuthorized()) {
+			return ['success' => false, 'error' => 'Требуется авторизация'];
+		}
+
+		$request = Context::getCurrent()->getRequest();
+		$raw = $request->getPost('STAGES');
+		if (!is_array($raw)) {
+			return ['success' => false, 'error' => 'Не передан список стадий'];
+		}
+
+		$stages = $this->normalizeStageList($raw);
+		if (empty($stages)) {
+			return ['success' => false, 'error' => 'Не задано ни одной стадии'];
+		}
+
+		// Привязка возможна только к существующему статусу заказа сайта
+		$statusIds = array_column($this->getOrderStatuses(), 'ID');
+		foreach ($stages as &$stage) {
+			if ($stage['STATUS_ID'] !== '' && !in_array($stage['STATUS_ID'], $statusIds, true)) {
+				$stage['STATUS_ID'] = '';
+			}
+		}
+		unset($stage);
+
+		$delivery = [
+			'WARNING_MINUTES' => max(0, (int)$request->getPost('DELIVERY_WARNING_MINUTES')),
+			'WARNING_COLOR'   => $this->sanitizeColor((string)$request->getPost('DELIVERY_WARNING_COLOR')),
+			'DANGER_MINUTES'  => max(0, (int)$request->getPost('DELIVERY_DANGER_MINUTES')),
+			'DANGER_COLOR'    => $this->sanitizeColor((string)$request->getPost('DELIVERY_DANGER_COLOR')),
+		];
+
+		try {
+			Option::set(self::OPTION_MODULE, self::OPTION_STAGES, json_encode($stages, JSON_UNESCAPED_UNICODE));
+			Option::set(self::OPTION_MODULE, self::OPTION_WARNING_MINUTES, (string)$delivery['WARNING_MINUTES']);
+			Option::set(self::OPTION_MODULE, self::OPTION_WARNING_COLOR, $delivery['WARNING_COLOR']);
+			Option::set(self::OPTION_MODULE, self::OPTION_DANGER_MINUTES, (string)$delivery['DANGER_MINUTES']);
+			Option::set(self::OPTION_MODULE, self::OPTION_DANGER_COLOR, $delivery['DANGER_COLOR']);
+		} catch (\Throwable $e) {
+			return ['success' => false, 'error' => $e->getMessage()];
+		}
+
+		return ['success' => true, 'data' => ['STAGES' => $stages, 'DELIVERY_SETTINGS' => $delivery]];
 	}
 
 	/**
@@ -364,6 +627,9 @@ class KdsBoard extends \CBitrixComponent implements Controllerable
 					'PROPS_GROUP_ID' => $groupId,
 					'NAME'           => 'Этап готовки (доска кухни)',
 					'CODE'           => self::STAGE_PROP_CODE,
+					// Обязательное поле: свойство принадлежит заказу
+					'ENTITY_TYPE'          => Registry::ENTITY_ORDER,
+					'ENTITY_REGISTRY_TYPE' => Registry::REGISTRY_TYPE_ORDER,
 					'TYPE'           => 'STRING',
 					'REQUIRED'       => 'N',
 					'UTIL'           => 'Y',
@@ -421,6 +687,39 @@ class KdsBoard extends \CBitrixComponent implements Controllerable
 	}
 
 	/**
+	 * Смена реального статуса заказа сайта (штатное сохранение заказа).
+	 *
+	 * @param int    $orderId
+	 * @param string $statusId
+	 * @return string Текст ошибки или пустая строка
+	 */
+	protected function setOrderStatus(int $orderId, string $statusId): string
+	{
+		if ($statusId === '') {
+			return '';
+		}
+
+		try {
+			$order = \Bitrix\Sale\Order::load($orderId);
+			if (!$order) {
+				return 'Заказ не найден';
+			}
+			if ((string)$order->getField('STATUS_ID') === $statusId) {
+				return '';
+			}
+			$order->setField('STATUS_ID', $statusId);
+			$result = $order->save();
+			if (!$result->isSuccess()) {
+				return implode('; ', $result->getErrorMessages());
+			}
+		} catch (\Throwable $e) {
+			return $e->getMessage();
+		}
+
+		return '';
+	}
+
+	/**
 	 * Сохранение этапа заказа (upsert служебного свойства).
 	 *
 	 * @param int    $orderId
@@ -450,6 +749,9 @@ class KdsBoard extends \CBitrixComponent implements Controllerable
 					'NAME'           => 'Этап готовки (доска кухни)',
 					'CODE'           => self::STAGE_PROP_CODE,
 					'VALUE'          => $stageId,
+					// Обязательные поля значения свойства: привязка к сущности «заказ»
+					'ENTITY_ID'      => $orderId,
+					'ENTITY_TYPE'    => Registry::ENTITY_ORDER,
 				]);
 			}
 
@@ -479,9 +781,10 @@ class KdsBoard extends \CBitrixComponent implements Controllerable
 		$columns = [];
 		foreach ($this->stages as $stage) {
 			$columns[] = [
-				'ID'    => $stage['ID'],
-				'NAME'  => $stage['NAME'],
-				'COUNT' => 0,
+				'ID'        => $stage['ID'],
+				'NAME'      => $stage['NAME'],
+				'STATUS_ID' => (string)($stage['STATUS_ID'] ?? ''),
+				'COUNT'     => 0,
 			];
 		}
 
@@ -504,15 +807,17 @@ class KdsBoard extends \CBitrixComponent implements Controllerable
 		}
 
 		return [
-			'RESTAURANTS'     => $restaurants,
-			'RESTAURANT'      => $this->restaurantXmlId,
-			'RESTAURANT_NAME' => $restaurantName,
-			'STAGES'          => $columns,
-			'ORDERS'          => $orders,
-			'DAYS_BACK'       => $this->daysBack,
-			'LIMIT'           => $this->limit,
-			'SERVER_TIME'     => date('H:i:s'),
-			'SERVER_DATE'     => date('d.m.Y'),
+			'RESTAURANTS'       => $restaurants,
+			'RESTAURANT'        => $this->restaurantXmlId,
+			'RESTAURANT_NAME'   => $restaurantName,
+			'STAGES'            => $columns,
+			'STATUSES'          => $this->statuses,
+			'ORDERS'            => $orders,
+			'DAYS_BACK'         => $this->daysBack,
+			'LIMIT'             => $this->limit,
+			'DELIVERY_SETTINGS' => $this->getDeliverySettings(),
+			'SERVER_TIME'       => date('H:i:s'),
+			'SERVER_DATE'       => date('d.m.Y'),
 		];
 	}
 
@@ -594,6 +899,15 @@ class KdsBoard extends \CBitrixComponent implements Controllerable
 		$allowedStages = array_column($this->stages, 'ID');
 		$firstStage = $this->getFirstStageId();
 
+		// Стадии, привязанные к статусам заказа сайта: STATUS_ID => ID стадии
+		$stageByStatus = [];
+		foreach ($this->stages as $stageItem) {
+			$statusId = (string)($stageItem['STATUS_ID'] ?? '');
+			if ($statusId !== '') {
+				$stageByStatus[$statusId] = (string)$stageItem['ID'];
+			}
+		}
+
 		$result = [];
 		foreach ($orders as $order) {
 			$orderProps = $props[$order['ID']] ?? [];
@@ -620,11 +934,14 @@ class KdsBoard extends \CBitrixComponent implements Controllerable
 				];
 			}
 
-			// Этап готовки: сохранённый, иначе первый этап доски
-			$stage = (string)($stages[(int)$order['ID']] ?? '');
-			if ($stage === '' || !in_array($stage, $allowedStages, true)) {
-				$stage = $firstStage;
+			// Этап: стадия, привязанная к текущему статусу заказа (например
+			// «Передан в доставку»), иначе сохранённый этап, иначе первая стадия
+			$statusStage = (string)($stageByStatus[(string)$order['STATUS_ID']] ?? '');
+			$savedStage = (string)($stages[(int)$order['ID']] ?? '');
+			if (!in_array($savedStage, $allowedStages, true)) {
+				$savedStage = '';
 			}
+			$stage = $statusStage !== '' ? $statusStage : ($savedStage !== '' ? $savedStage : $firstStage);
 
 			$fio = trim(
 				(string)($orderProps['FIO'] ?? '')
@@ -647,6 +964,7 @@ class KdsBoard extends \CBitrixComponent implements Controllerable
 				'PICKUP_POINT'  => (string)($orderProps['NAME_RESTORAN'] ?? ''),
 				'PERSONS'       => (string)($orderProps['COUNT_PERSON'] ?? ''),
 				'DELIVERY_TIME' => $this->buildDeliveryTime($orderProps),
+				'DELIVERY_AT'   => $this->buildDeliveryAt($orderProps),
 				'COMMENT'       => (string)($order['USER_DESCRIPTION'] ?? ''),
 				'FIO'           => $fio,
 				'PHONE'         => (string)($orderProps['PHONE'] ?? ''),
@@ -796,6 +1114,28 @@ class KdsBoard extends \CBitrixComponent implements Controllerable
 		}
 
 		return (string)($props['DATE_TIME_DELIVERY'] ?? '');
+	}
+
+	/**
+	 * Желаемое время доставки для расчёта обратного отсчёта (ISO-строка).
+	 * Пустая строка — время не задано или выбрано «Как можно скорее».
+	 *
+	 * @param array $props
+	 * @return string
+	 */
+	protected function buildDeliveryAt(array $props): string
+	{
+		$raw = trim((string)($props['DATE_TIME_DELIVERY'] ?? ''));
+		if ($raw === '') {
+			return '';
+		}
+
+		$date = \DateTime::createFromFormat('d.m.Y H:i', $raw);
+		if ($date === false) {
+			return '';
+		}
+
+		return $date->format('Y-m-d\TH:i:s');
 	}
 
 	/**

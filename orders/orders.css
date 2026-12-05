@@ -1,0 +1,265 @@
+/* ============================================================
+   Управление заказами (/orders/) — отдельный интерфейс.
+   Стили самодостаточные: страница не использует шаблон сайта
+   и партнёрские стили (без бокового меню).
+   ============================================================ */
+
+:root {
+    --orders-bg: #141212;
+    --orders-panel: #1B1818;
+    --orders-card: #2B2D2F;
+    --orders-text: #FFFFFF;
+    --orders-muted: #969696;
+    --orders-accent: #F44336;
+    --orders-border: rgba(255, 255, 255, 0.19);
+    --orders-font: 'Blogger Sans', 'Roboto', Arial, Helvetica, sans-serif;
+}
+
+* {
+    box-sizing: border-box;
+}
+
+html,
+body {
+    margin: 0;
+    padding: 0;
+    min-height: 100%;
+}
+
+body.orders-body {
+    background: var(--orders-bg);
+    color: var(--orders-text);
+    font-family: var(--orders-font);
+    font-size: 15px;
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+}
+
+/* ---------- Каркас страницы ---------- */
+.orders-page {
+    min-height: 100vh;
+    padding: 20px 24px 40px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+
+.orders-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--orders-border);
+}
+
+.orders-head__title {
+    font-size: 24px;
+    font-weight: 500;
+    margin: 0;
+}
+
+.orders-head__tools {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+/* ---------- Выпадающий список ресторанов ---------- */
+.orders-select {
+    min-width: 220px;
+    padding: 10px 36px 10px 12px;
+    background-color: var(--orders-card);
+    background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none'%3E%3Cpath d='M6 9L12 15L18 9' stroke='%23969696' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 12px center;
+    background-size: 14px;
+    border: 1px solid var(--orders-border);
+    border-radius: 8px;
+    color: var(--orders-text);
+    font-size: 14px;
+    font-family: var(--orders-font);
+    cursor: pointer;
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    appearance: none;
+}
+
+.orders-select:hover,
+.orders-select:focus {
+    border-color: var(--orders-accent);
+    outline: none;
+}
+
+.orders-select option {
+    background: var(--orders-card);
+    color: var(--orders-text);
+}
+
+/* ---------- Кнопки ---------- */
+.orders-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 10px 16px;
+    border: none;
+    border-radius: 8px;
+    font-size: 14px;
+    font-family: var(--orders-font);
+    cursor: pointer;
+    transition: all 0.2s ease;
+    white-space: nowrap;
+    text-decoration: none;
+}
+
+.orders-btn--ghost {
+    background: transparent;
+    color: var(--orders-text);
+    border: 1px solid var(--orders-border);
+}
+
+.orders-btn--ghost:hover {
+    border-color: var(--orders-accent);
+    color: var(--orders-accent);
+}
+
+/* ---------- Таблица заказов ---------- */
+.orders-wrap {
+    overflow-x: auto;
+}
+
+.orders-table {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--orders-panel);
+    border-radius: 12px;
+    overflow: hidden;
+}
+
+.orders-table th,
+.orders-table td {
+    padding: 12px 14px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    text-align: left;
+    vertical-align: top;
+    font-size: 14px;
+}
+
+.orders-table th {
+    background: var(--orders-card);
+    color: var(--orders-muted);
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.orders-table tbody tr:last-child td {
+    border-bottom: none;
+}
+
+.orders-table tbody tr:hover {
+    background: rgba(255, 255, 255, 0.03);
+}
+
+.orders-items {
+    margin: 0;
+    padding-left: 16px;
+    color: #dddddd;
+    font-size: 13px;
+}
+
+.orders-muted {
+    color: var(--orders-muted);
+    font-size: 13px;
+}
+
+.orders-status {
+    display: inline-block;
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-size: 12px;
+    background: var(--orders-card);
+    white-space: nowrap;
+}
+
+.orders-empty {
+    padding: 40px;
+    text-align: center;
+    color: var(--orders-muted);
+    background: var(--orders-panel);
+    border-radius: 12px;
+}
+
+/* ---------- Форма входа / экран отказа ---------- */
+.orders-login {
+    max-width: 380px;
+    margin: 80px auto;
+    background: var(--orders-panel);
+    padding: 28px;
+    border-radius: 12px;
+}
+
+.orders-login__title {
+    margin: 0 0 8px;
+    font-size: 22px;
+    font-weight: 500;
+    text-align: center;
+}
+
+.orders-login label {
+    display: block;
+    font-size: 13px;
+    color: var(--orders-muted);
+    margin: 14px 0 6px;
+}
+
+.orders-login input[type="text"],
+.orders-login input[type="password"] {
+    width: 100%;
+    padding: 10px 12px;
+    background-color: var(--orders-card);
+    border: 1px solid var(--orders-border);
+    border-radius: 8px;
+    color: var(--orders-text);
+    font-size: 14px;
+    font-family: var(--orders-font);
+}
+
+.orders-login input:focus {
+    border-color: var(--orders-accent);
+    outline: none;
+}
+
+.orders-login button {
+    width: 100%;
+    margin-top: 20px;
+    padding: 11px;
+    background: var(--orders-accent);
+    border: none;
+    border-radius: 8px;
+    color: #FFFFFF;
+    font-size: 15px;
+    font-family: var(--orders-font);
+    cursor: pointer;
+    transition: background 0.2s ease;
+}
+
+.orders-login button:hover {
+    background: #d32f2f;
+}
+
+.orders-login .orders-btn {
+    margin-top: 16px;
+    width: 100%;
+}
+
+.orders-error {
+    background: rgba(231, 76, 60, 0.12);
+    color: #e74c3c;
+    padding: 10px 12px;
+    border-radius: 8px;
+    margin-bottom: 10px;
+    font-size: 14px;
+}

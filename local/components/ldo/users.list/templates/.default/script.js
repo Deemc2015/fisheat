@@ -55,6 +55,61 @@
         }
     }
 
+    // Добавление нового сотрудника
+    function bindEmployeeAdd() {
+        var btn = document.getElementById('employee-add-btn');
+        var form = document.getElementById('employee-add-form');
+        var cancel = document.getElementById('employee-add-cancel');
+
+        if (btn && form && btn.getAttribute('data-bound') !== '1') {
+            btn.setAttribute('data-bound', '1');
+            btn.addEventListener('click', function () {
+                form.style.display = 'block';
+                var first = form.querySelector('input[name="LAST_NAME"]');
+                if (first) {
+                    first.focus();
+                }
+            });
+        }
+
+        if (cancel && form && cancel.getAttribute('data-bound') !== '1') {
+            cancel.setAttribute('data-bound', '1');
+            cancel.addEventListener('click', function () {
+                form.style.display = 'none';
+                form.reset();
+            });
+        }
+
+        if (form && form.getAttribute('data-bound') !== '1') {
+            form.setAttribute('data-bound', '1');
+            form.addEventListener('submit', function (e) {
+                e.preventDefault();
+
+                var fd = new FormData(form);
+                fd.append('sessid', BX.bitrix_sessid());
+
+                BX.ajax.runComponentAction('ldo:users.list', 'createEmployee', {
+                    mode: 'class',
+                    data: fd
+                }).then(function (response) {
+                    if (response && response.data && response.data.success) {
+                        location.reload();
+                    } else {
+                        var msg = (response && response.data && response.data.error)
+                            ? response.data.error
+                            : 'Не удалось добавить сотрудника.';
+                        showError(msg);
+                    }
+                }).catch(function (error) {
+                    var msg = (error && error.errors && error.errors.length)
+                        ? error.errors[0].message
+                        : 'Ошибка сети. Сотрудник не добавлен.';
+                    showError(msg);
+                });
+            });
+        }
+    }
+
     // Удаление пользователя через контроллер компонента
     function bindDeletes() {
         var buttons = document.querySelectorAll('.p-users-delete');
@@ -102,6 +157,7 @@
 
     BX.ready(function () {
         bindToggles();
+        bindEmployeeAdd();
         bindDeletes();
     });
 })();
